@@ -1,4 +1,4 @@
-module github.com/varkhe/kopru/mac
+module github.com/varkhe/kopru/desktop
 
 go 1.23.1
 

@@ -22,7 +22,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Telefonun mobil verisini USB ile Mac'e paylaşır"
+            android:text="Telefonun mobil verisini USB ile bilgisayara paylaşır"
             android:textColor="#5B6470"
             android:textSize="15sp" />
 

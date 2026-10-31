@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || linux
 
 package main
 
@@ -20,7 +20,7 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/tunnel/statistic"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 type options struct {
 	port     int
@@ -35,12 +35,12 @@ type options struct {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `Köprü %s — Android telefonun mobil verisini USB ile Mac'e paylaşır
+	fmt.Fprintf(os.Stderr, `Köprü %s — Android telefonun mobil verisini USB ile bilgisayara paylaşır
 
 Kullanım:
-  sudo ./kopru install    Kur ve aç (arka planda çalışır, Dock'ta görünmez)
+  sudo ./kopru install    Kur ve aç (arka planda çalışır)
   kopru on                Aç
-  kopru off               Kapat (Mac hemen kendi ağına döner)
+  kopru off               Kapat (bilgisayar hemen kendi ağına döner)
   kopru status            Durumu göster
   sudo kopru uninstall    Kaldır
   sudo kopru              Terminalde çalıştır (Ctrl+C ile çık)
@@ -138,7 +138,7 @@ func (o *options) say(format string, a ...any) {
 
 // run, ana döngüdür: telefon sunucusu hazır olunca tüneli kurar, sunucu
 // kaybolunca (kablo çıktı, uygulamada "Durdur"a basıldı) her şeyi geri alır,
-// böylece Mac kendi Wi-Fi'sine döner. Sonra yeniden bekler.
+// böylece bilgisayar kendi Wi-Fi'sine döner. Sonra yeniden bekler.
 func run(o *options) {
 	if cleanupStale() {
 		o.say("Önceki oturumdan kalan ayarlar temizlendi.")
@@ -235,7 +235,7 @@ func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, fi
 				}
 				if d.Ping(2*time.Second) == nil {
 					if iface := blockingNetwork(o); iface != "" {
-						tell(fmt.Sprintf("Telefon hazır ama Mac %s üzerinden bağlı; Köprü devreye girmiyor.", iface))
+						tell(fmt.Sprintf("Telefon hazır ama bilgisayar %s üzerinden bağlı; Köprü devreye girmiyor.", iface))
 						writeStatus("beklemede ("+iface+" bağlı)", "", "")
 						break
 					}
@@ -259,7 +259,7 @@ func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, fi
 
 // session, tüneli kurar ve sunucu kaybolana ya da çıkış istenene kadar çalışır.
 func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
-	dev, err := tun.Open("utun", uint32(o.mtu))
+	dev, err := tun.Open(tunName, uint32(o.mtu))
 	if err != nil {
 		return fmt.Errorf("TUN arayüzü açılamadı: %w", err)
 	}
@@ -289,7 +289,7 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 	} else {
 		o.say("✓ İnternet telefon üzerinden yönlendiriliyor (%s). Çıkmak için Ctrl+C.", st.Iface)
 	}
-	writeStatus("bağlı", st.Iface, "")
+	writeStatusFull(statusInfo{State: "bağlı", Iface: st.Iface, Since: since})
 
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -304,7 +304,7 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 		n++
 		if n%5 == 0 {
 			if iface := blockingNetwork(o); iface != "" {
-				o.say("Mac %s ağına bağlandı; Köprü devreden çıktı.", iface)
+				o.say("Bilgisayar %s ağına bağlandı; Köprü devreden çıktı.", iface)
 				return nil
 			}
 		}
@@ -321,7 +321,7 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 				}
 			}
 			// Telefon sunucusu kapandıysa (bağlantı reddedildi) hemen, diğer
-			// hatalarda kısa bir süre bekleyip Mac'i kendi ağına bırak.
+			// hatalarda kısa bir süre bekleyip bilgisayarı kendi ağına bırak.
 			limit := 3 * time.Second
 			if strings.Contains(err.Error(), "refused") {
 				limit = 0
@@ -375,7 +375,7 @@ func writeStatusFull(s statusInfo) {
 }
 
 func printStatus() {
-	installed := fileExists(plistPath)
+	installed := serviceInstalled()
 	running := installed && serviceRunning()
 	b, err := os.ReadFile(statusFile)
 	var s statusInfo

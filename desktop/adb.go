@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -26,19 +25,14 @@ func findADB(custom string) (string, error) {
 	}
 	home := os.Getenv("HOME")
 	if u := invokingUser(); u != "" {
-		home = filepath.Join("/Users", u)
+		home = userHome(u)
 	}
-	candidates := []string{
-		"/opt/homebrew/bin/adb",
-		"/usr/local/bin/adb",
-		filepath.Join(home, "Library/Android/sdk/platform-tools/adb"),
-	}
-	for _, c := range candidates {
+	for _, c := range adbCandidates(home) {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() {
 			return c, nil
 		}
 	}
-	return "", errors.New("adb bulunamadı. Kurmak için: brew install android-platform-tools")
+	return "", errors.New("adb bulunamadı. Kurmak için: " + adbInstallHint)
 }
 
 func (a *ADB) run(args ...string) (string, error) {
@@ -117,19 +111,4 @@ func (a *ADB) adbCmd(args ...string) *exec.Cmd {
 	cmd := exec.Command(a.Path, args...)
 	cmd.Env = append(os.Environ(), "ADB_MDNS=0") // Wi-Fi'de mDNS taraması yapmasın
 	return cmd
-}
-
-func invokingUser() string {
-	if u := os.Getenv("SUDO_USER"); u != "" && u != "root" {
-		return u
-	}
-	out, err := exec.Command("stat", "-f", "%Su", "/dev/console").Output()
-	if err != nil {
-		return ""
-	}
-	u := strings.TrimSpace(string(out))
-	if u == "" || u == "root" || u == "loginwindow" || u == "_mbsetupuser" {
-		return ""
-	}
-	return u
 }

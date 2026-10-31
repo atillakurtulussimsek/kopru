@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+systemctl daemon-reload >/dev/null 2>&1 || true
+if [ "$1" = "purge" ]; then
+    rm -f /var/log/kopru.log /var/run/kopru.status /var/run/kopru.json
+fi
+exit 0

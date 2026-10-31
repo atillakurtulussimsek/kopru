@@ -121,6 +121,8 @@ func installSudoers() {
 	os.Rename(tmp, sudoersPath)
 }
 
+func serviceInstalled() bool { return fileExists(plistPath) }
+
 func serviceRunning() bool {
 	return exec.Command("launchctl", "print", "system/"+serviceLabel).Run() == nil
 }

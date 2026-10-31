@@ -1,0 +1,16 @@
+[Unit]
+Description=Köprü — Android telefonun mobil verisini USB ile paylaşır
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kopru daemon
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/kopru.log
+StandardError=append:/var/log/kopru.log
+
+# Bilerek "enable" edilmez: bilgisayar açıldığında Köprü kapalı başlar,
+# "kopru on" ile açılır.
+[Install]
+WantedBy=multi-user.target

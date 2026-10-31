@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         handleAutostart(intent)
     }
 
-    /** Mac istemcisi `adb shell am start ... --ez autostart true` ile açar. */
+    /** Bilgisayar istemcisi `adb shell am start ... --ez autostart true` ile açar. */
     private fun handleAutostart(i: Intent?) {
         if (i?.getBooleanExtra("autostart", false) != true) return
         val p = i.getIntExtra("port", 0)
@@ -93,7 +93,7 @@ class MainActivity : Activity() {
         if (s == null) {
             toggle.text = "Başlat"
             status.text = ProxyService.lastError ?: "Durduruldu"
-            stats.text = "Mac'te \"kopru on\" ile Köprü açıksa Başlat'a basmanız yeterli."
+            stats.text = "Bilgisayarda \"kopru on\" ile Köprü açıksa Başlat'a basmanız yeterli."
             return
         }
         toggle.text = "Durdur"
@@ -104,7 +104,7 @@ class MainActivity : Activity() {
         }
         val clientSeen = s.lastClientSeen
         val connected = clientSeen > 0 && System.currentTimeMillis() - clientSeen < 6000
-        status.text = if (connected) "Mac bağlı · $net" else "Bağlantı bekleniyor (port ${s.port}) · $net"
+        status.text = if (connected) "Bilgisayar bağlı · $net" else "Bağlantı bekleniyor (port ${s.port}) · $net"
         stats.text = "Gönderilen: ${Fmt.bytes(s.bytesUp.get())}\n" +
             "Alınan: ${Fmt.bytes(s.bytesDown.get())}\n" +
             "Açık bağlantı: ${s.activeConnections.get()}"

@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    # Güncellemede açık olan servis yeni sürümle yeniden başlasın.
+    if systemctl is-active --quiet kopru.service; then
+        systemctl restart kopru.service || true
+    fi
+    echo
+    echo "Köprü kuruldu. Kullanım:  kopru on | kopru off | kopru status"
+    echo
+fi
+exit 0

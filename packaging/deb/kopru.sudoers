@@ -1,0 +1,3 @@
+# Köprü: şifresiz aç/kapat
+%sudo ALL=(root) NOPASSWD: /usr/bin/kopru on, /usr/bin/kopru off
+%admin ALL=(root) NOPASSWD: /usr/bin/kopru on, /usr/bin/kopru off

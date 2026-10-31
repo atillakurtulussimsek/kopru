@@ -36,27 +36,56 @@ jobs:
     runs-on: macos-latest
     defaults:
       run:
-        working-directory: mac
+        working-directory: desktop
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: mac/go.mod
-          cache-dependency-path: mac/go.sum
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
       - run: go vet ./... && go test ./...
-      - run: make
+      - run: make mac
       - run: cd ../dist && zip kopru-macos.zip kopru
       - uses: actions/upload-artifact@v4
         with:
           name: kopru-macos
           path: dist/kopru-macos.zip
 
+  linux:
+    name: Linux istemcisi (Ubuntu .deb)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - run: go vet ./... && go test ./...
+      - run: make linux
+      - name: .deb ve .tar.gz
+        run: |
+          v=$(grep -oP 'versionName = "\K[^"]+' ../android/app/build.gradle.kts)
+          for a in amd64 arm64; do
+            ../packaging/build-deb.sh "$v" "$a" "../dist/kopru-linux-$a" ../dist
+            cp "../dist/kopru-linux-$a" ../dist/kopru && tar -C ../dist -czf "../dist/kopru-linux-$a.tar.gz" kopru
+          done
+          ls -la ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kopru-linux
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+
   release:
     name: Sürüm yayınla
     # main'e her push'ta android/app/build.gradle.kts içindeki versionName ile
     # (ör. v0.1.0) bir sürüm oluşturulur ya da mevcut sürümün dosyaları güncellenir.
     if: github.event_name == 'push'
-    needs: [android, macos]
+    needs: [android, macos, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,8 +106,13 @@ jobs:
           name: Köprü ${{ steps.ver.outputs.tag }}
           target_commitish: ${{ github.sha }}
           body: |
-            Android uygulaması (`kopru.apk`) ve macOS istemcisi (`kopru-macos.zip`, Intel + Apple Silicon).
+            - **Android:** `kopru.apk`
+            - **macOS:** `kopru-macos.zip` (Intel + Apple Silicon)
+            - **Ubuntu/Debian:** `kopru_*_amd64.deb` (arm64 için `_arm64.deb`); diğer Linux dağıtımları için `kopru-linux-*.tar.gz`
+
             Kurulum adımları için README'ye bakın.
           files: |
             kopru.apk
             kopru-macos.zip
+            kopru_*.deb
+            kopru-linux-*.tar.gz
