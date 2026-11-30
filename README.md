@@ -82,7 +82,7 @@ Standart SOCKS5 el sıkışması ve iki özel komut kullanılır:
 ```bash
 cd desktop && make mac      # dist/kopru (Intel + Apple Silicon, macOS'ta)
 cd desktop && make linux    # dist/kopru-linux-{amd64,arm64}
-packaging/build-deb.sh 0.4.0 amd64 dist/kopru-linux-amd64 dist
+packaging/build-deb.sh 0.5.0 amd64 dist/kopru-linux-amd64 dist
 cd android && ./gradlew assembleRelease
 ```
 
