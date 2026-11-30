@@ -22,7 +22,6 @@ import android.util.Log
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.NetworkInterface
 import java.net.Socket
 
 class ProxyService : Service() {
@@ -71,8 +70,7 @@ class ProxyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
     private var forceCellular = true
-    private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
-    private var hotspotServer: SocksServer? = null
+    @Volatile private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -110,7 +108,7 @@ class ProxyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { shutdown(); stopSelf(); return START_NOT_STICKY }
-            ACTION_HOTSPOT -> { if (server != null) applyHotspotPref() }
+            ACTION_HOTSPOT -> server?.let { startServer(it.port) }
             else -> startServer(intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: Prefs.port(this))
         }
         return START_STICKY
@@ -123,7 +121,9 @@ class ProxyService : Service() {
         } else {
             startForeground(NOTIF_ID, placeholder)
         }
-        server?.let { if (it.isRunning && it.port == port) return }
+        // Hotspot açıkken sunucu tüm adreslerde, değilse yalnız USB için loopback'te dinler.
+        val bindAddr = if (Prefs.hotspot(this)) InetAddress.getByName("0.0.0.0") else InetAddress.getLoopbackAddress()
+        server?.let { if (it.isRunning && it.port == port && it.bindAddress == bindAddr) { applyHotspotPref(); return } }
         stopHotspot()
         server?.stop()
         traffic = Traffic()
@@ -131,7 +131,7 @@ class ProxyService : Service() {
         forceCellular = Prefs.forceCellular(this)
         if (forceCellular) requestCellular()
 
-        val s = SocksServer(InetAddress.getLoopbackAddress(), port, netProvider, traffic) { Log.i(TAG, it) }
+        val s = SocksServer(bindAddr, port, netProvider, traffic, ::allowClient) { Log.i(TAG, it) }
         try {
             s.start()
             server = s
@@ -172,8 +172,7 @@ class ProxyService : Service() {
                     if (server == null || !Prefs.hotspot(this@ProxyService)) { r.close(); return }
                     reservation = r
                     val (ssid, pass) = credentials(r)
-                    hotspot = HotspotInfo(ssid, pass, null)
-                    bindHotspotServer(0)
+                    hotspot = HotspotInfo(ssid, pass)
                 }
                 override fun onStopped() {
                     stopHotspot()
@@ -207,47 +206,34 @@ class ProxyService : Service() {
             Pair(c?.SSID?.trim('"') ?: "?", c?.preSharedKey?.trim('"'))
         }
 
-    /** Hotspot arayüzü adres alınca Köprü sunucusunu o adreste de açar. */
-    private fun bindHotspotServer(attempt: Int) {
-        if (reservation == null) return
-        val addr = findHotspotAddress()
-        if (addr == null) {
-            if (attempt < 20) handler.postDelayed({ bindHotspotServer(attempt + 1) }, 500)
-            else hotspotError = "Hotspot arayüzü bulunamadı"
-            return
-        }
-        val port = server?.port ?: return
-        val s = SocksServer(addr, port, netProvider, traffic) { Log.i(TAG, it) }
-        try {
-            s.start()
-        } catch (e: Exception) {
-            hotspotError = "Hotspot'ta port $port açılamadı: ${e.message}"
-            return
-        }
-        hotspotServer = s
-        hotspot = hotspot?.copy(address = addr.hostAddress)
+    /**
+     * Hotspot açıkken sunucu tüm adreslerde dinler (hotspot arayüzünü adıyla
+     * bulmak cihazdan cihaza değişiyor). Bu yüzden yalnız USB (loopback) ve
+     * özel ağ adreslerinden, telefonun kendi bağlı olduğu ağlara (mobil veri,
+     * Wi-Fi istemcisi) gelmeyen bağlantılar kabul edilir.
+     */
+    private fun allowClient(client: Socket): Boolean {
+        val remote = client.inetAddress ?: return false
+        if (remote.isLoopbackAddress) return true
+        if (!Prefs.hotspot(this) || reservation == null) return false
+        if (remote !is Inet4Address || !remote.isSiteLocalAddress) return false
+        return client.localAddress !in ownAddresses()
     }
 
-    /**
-     * Hotspot arayüzünün IPv4 adresi: Wi-Fi/AP arayüzlerinden, telefonun kendi
-     * bağlı olduğu ağlara (Wi-Fi istemcisi, mobil veri) ait olmayanı.
-     */
-    private fun findHotspotAddress(): InetAddress? {
+    /** Telefonun internete çıktığı ağlardaki kendi adresleri (yerel hotspot ağları hariç). */
+    private fun ownAddresses(): Set<InetAddress> {
         val own = HashSet<InetAddress>()
         @Suppress("DEPRECATION")
-        for (n in cm.allNetworks) cm.getLinkProperties(n)?.linkAddresses?.forEach { own += it.address }
-        val prefixes = listOf("wlan", "swlan", "ap", "softap", "wifi")
-        return try {
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-                .filter { ni -> ni.isUp && !ni.isLoopback && prefixes.any { ni.name.startsWith(it) } }
-                .flatMap { it.inetAddresses.toList() }
-                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress && it !in own }
-        } catch (_: Exception) { null }
+        for (n in cm.allNetworks) {
+            val caps = cm.getNetworkCapabilities(n) ?: continue
+            // Android 15+ hotspot gibi yerel ağları da Network olarak bildirir.
+            if (Build.VERSION.SDK_INT >= 35 && caps.hasCapability(NET_CAPABILITY_LOCAL_NETWORK)) continue
+            cm.getLinkProperties(n)?.linkAddresses?.forEach { own += it.address }
+        }
+        return own
     }
 
     private fun stopHotspot() {
-        hotspotServer?.stop()
-        hotspotServer = null
         reservation?.close()
         reservation = null
         hotspot = null
@@ -329,7 +315,10 @@ class ProxyService : Service() {
     }
 }
 
-data class HotspotInfo(val ssid: String, val password: String?, val address: String?)
+data class HotspotInfo(val ssid: String, val password: String?)
+
+/** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK (API 35). */
+private const val NET_CAPABILITY_LOCAL_NETWORK = 36
 
 object Fmt {
     fun bytes(b: Long): String {

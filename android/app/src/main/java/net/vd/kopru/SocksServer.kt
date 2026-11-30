@@ -42,10 +42,12 @@ class Traffic {
  *  0x81 PING        – canlılık kontrolü
  */
 class SocksServer(
-    private val bindAddress: InetAddress,
+    val bindAddress: InetAddress,
     val port: Int,
     private val net: NetProvider = object : NetProvider {},
     val traffic: Traffic = Traffic(),
+    /** Gelen bağlantıyı kabul edip etmeyeceğine karar verir. */
+    private val allow: (Socket) -> Boolean = { true },
     private val log: (String) -> Unit = {},
 ) {
     companion object {
@@ -96,7 +98,7 @@ class SocksServer(
             log("Sunucu ${bindAddress.hostAddress}:$port üzerinde dinliyor")
             while (running.get()) {
                 val client = try { ss.accept() } catch (e: IOException) { break }
-                p.execute { handle(client) }
+                p.execute { if (allow(client)) handle(client) else closeQuietly(client) }
             }
         }
     }

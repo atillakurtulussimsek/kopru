@@ -148,8 +148,7 @@ class MainActivity : Activity() {
             !Prefs.hotspot(this) -> ""
             h != null -> "Bilgisayarı bu Wi-Fi ağına bağlayın:\n" +
                 "Ağ adı: ${h.ssid}\n" +
-                "Şifre: ${h.password ?: "(yok)"}" +
-                (if (h.address == null) "\nSunucu hazırlanıyor…" else "")
+                "Şifre: ${h.password ?: "(yok)"}"
             ProxyService.hotspotError != null -> ProxyService.hotspotError
             running -> "Hotspot açılıyor…"
             else -> "Başlat'a basınca Wi-Fi hotspot da açılır."
