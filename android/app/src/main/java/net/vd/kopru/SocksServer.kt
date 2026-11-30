@@ -27,6 +27,14 @@ interface NetProvider {
     fun resolve(host: String): Array<InetAddress> = InetAddress.getAllByName(host)
 }
 
+/** Sunucular (USB ve Wi-Fi) arasında paylaşılan trafik sayaçları. */
+class Traffic {
+    val bytesUp = AtomicLong()      // bilgisayar -> internet
+    val bytesDown = AtomicLong()    // internet -> bilgisayar
+    val activeConnections = AtomicInteger()
+    @Volatile var lastClientSeen: Long = 0L
+}
+
 /**
  * Köprü protokolü: SOCKS5 el sıkışması + özel komutlar.
  *  0x01 CONNECT     – standart TCP
@@ -37,6 +45,7 @@ class SocksServer(
     private val bindAddress: InetAddress,
     val port: Int,
     private val net: NetProvider = object : NetProvider {},
+    val traffic: Traffic = Traffic(),
     private val log: (String) -> Unit = {},
 ) {
     companion object {
@@ -58,11 +67,9 @@ class SocksServer(
         private const val BUF = 32 * 1024
     }
 
-    val bytesUp = AtomicLong()      // bilgisayar -> internet
-    val bytesDown = AtomicLong()    // internet -> bilgisayar
-    val activeConnections = AtomicInteger()
-    @Volatile var lastClientSeen: Long = 0L
-        private set
+    private val bytesUp get() = traffic.bytesUp
+    private val bytesDown get() = traffic.bytesDown
+    private val activeConnections get() = traffic.activeConnections
 
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
@@ -100,11 +107,10 @@ class SocksServer(
         pool?.shutdownNow()
         server = null
         pool = null
-        activeConnections.set(0)
     }
 
     private fun handle(client: Socket) {
-        lastClientSeen = System.currentTimeMillis()
+        traffic.lastClientSeen = System.currentTimeMillis()
         try {
             client.tcpNoDelay = true
             client.soTimeout = 15_000

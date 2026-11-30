@@ -21,6 +21,8 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var portInput: EditText
     private lateinit var forceCell: CheckBox
+    private lateinit var hotspotBox: CheckBox
+    private lateinit var hotspotInfo: TextView
     private val handler = Handler(Looper.getMainLooper())
 
     private val refresher = object : Runnable {
@@ -35,12 +37,22 @@ class MainActivity : Activity() {
         toggle = findViewById(R.id.toggle)
         portInput = findViewById(R.id.port)
         forceCell = findViewById(R.id.forceCellular)
+        hotspotBox = findViewById(R.id.hotspot)
+        hotspotInfo = findViewById(R.id.hotspotInfo)
 
         portInput.setText(Prefs.port(this).toString())
         forceCell.isChecked = Prefs.forceCellular(this)
         forceCell.setOnCheckedChangeListener { _, v ->
             Prefs.setForceCellular(this, v)
             if (ProxyService.server != null) restart()
+        }
+        hotspotBox.isChecked = Prefs.hotspot(this)
+        hotspotBox.setOnCheckedChangeListener { _, v ->
+            if (v && !hasHotspotPermission()) {
+                requestPermissions(hotspotPermissions(), REQ_HOTSPOT)
+                return@setOnCheckedChangeListener
+            }
+            setHotspot(v)
         }
         toggle.setOnClickListener {
             if (ProxyService.server != null) ProxyService.stop(this) else startProxy()
@@ -56,6 +68,24 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
         handleAutostart(intent)
+    }
+
+    private fun hotspotPermissions(): Array<String> =
+        if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+    private fun hasHotspotPermission() =
+        checkSelfPermission(hotspotPermissions()[0]) == PackageManager.PERMISSION_GRANTED
+
+    private fun setHotspot(v: Boolean) {
+        Prefs.setHotspot(this, v)
+        ProxyService.applyHotspot(this)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_HOTSPOT) return
+        if (hasHotspotPermission()) setHotspot(true) else hotspotBox.isChecked = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,6 +119,7 @@ class MainActivity : Activity() {
 
     private fun render() {
         val s = ProxyService.server
+        renderHotspot(s != null)
         portInput.isEnabled = s == null
         if (s == null) {
             toggle.text = "Başlat"
@@ -102,11 +133,30 @@ class MainActivity : Activity() {
             ProxyService.cellularAvailable -> "mobil veri ✓"
             else -> "mobil veri bekleniyor…"
         }
-        val clientSeen = s.lastClientSeen
+        val t = s.traffic
+        val clientSeen = t.lastClientSeen
         val connected = clientSeen > 0 && System.currentTimeMillis() - clientSeen < 6000
         status.text = if (connected) "Bilgisayar bağlı · $net" else "Bağlantı bekleniyor (port ${s.port}) · $net"
-        stats.text = "Gönderilen: ${Fmt.bytes(s.bytesUp.get())}\n" +
-            "Alınan: ${Fmt.bytes(s.bytesDown.get())}\n" +
-            "Açık bağlantı: ${s.activeConnections.get()}"
+        stats.text = "Gönderilen: ${Fmt.bytes(t.bytesUp.get())}\n" +
+            "Alınan: ${Fmt.bytes(t.bytesDown.get())}\n" +
+            "Açık bağlantı: ${t.activeConnections.get()}"
+    }
+
+    private fun renderHotspot(running: Boolean) {
+        val h = ProxyService.hotspot
+        hotspotInfo.text = when {
+            !Prefs.hotspot(this) -> ""
+            h != null -> "Bilgisayarı bu Wi-Fi ağına bağlayın:\n" +
+                "Ağ adı: ${h.ssid}\n" +
+                "Şifre: ${h.password ?: "(yok)"}" +
+                (if (h.address == null) "\nSunucu hazırlanıyor…" else "")
+            ProxyService.hotspotError != null -> ProxyService.hotspotError
+            running -> "Hotspot açılıyor…"
+            else -> "Başlat'a basınca Wi-Fi hotspot da açılır."
+        }
+    }
+
+    companion object {
+        private const val REQ_HOTSPOT = 2
     }
 }

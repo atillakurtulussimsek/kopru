@@ -22,7 +22,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Telefonun mobil verisini USB ile bilgisayara paylaşır"
+            android:text="Telefonun mobil verisini USB ya da Wi-Fi ile bilgisayara paylaşır"
             android:textColor="#5B6470"
             android:textSize="15sp" />
 
@@ -44,6 +44,17 @@
             android:layout_marginTop="16dp"
             android:text="Başlat"
             android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/hotspotInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="4dp"
+            android:textIsSelectable="true"
+            android:textColor="#1B1F24"
+            android:textSize="15sp" />
 
         <TextView
             android:id="@+id/stats"
@@ -70,6 +81,12 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="Her zaman mobil veriyi kullan (Wi-Fi açık olsa bile)" />
+
+        <CheckBox
+            android:id="@+id/hotspot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Wi-Fi hotspot aç (kablosuz bağlantı için)" />
 
         <LinearLayout
             android:layout_width="match_parent"

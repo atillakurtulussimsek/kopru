@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -19,7 +20,9 @@ import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.Socket
 
 class ProxyService : Service() {
@@ -27,6 +30,7 @@ class ProxyService : Service() {
     companion object {
         const val ACTION_START = "net.vd.kopru.START"
         const val ACTION_STOP = "net.vd.kopru.STOP"
+        const val ACTION_HOTSPOT = "net.vd.kopru.HOTSPOT"
         const val EXTRA_PORT = "port"
         const val DEFAULT_PORT = 28080
         private const val CHANNEL = "kopru"
@@ -38,6 +42,13 @@ class ProxyService : Service() {
         @Volatile var cellularAvailable: Boolean = false
             private set
         @Volatile var lastError: String? = null
+        @Volatile var traffic: Traffic = Traffic()
+            private set
+        /** Açık yerel hotspot'un bilgileri; kapalıysa null. */
+        @Volatile var hotspot: HotspotInfo? = null
+            private set
+        @Volatile var hotspotError: String? = null
+            private set
 
         fun start(ctx: Context, port: Int) {
             val i = Intent(ctx, ProxyService::class.java).setAction(ACTION_START).putExtra(EXTRA_PORT, port)
@@ -47,6 +58,12 @@ class ProxyService : Service() {
         fun stop(ctx: Context) {
             ctx.startService(Intent(ctx, ProxyService::class.java).setAction(ACTION_STOP))
         }
+
+        /** Çalışan serviste hotspot'u Prefs.hotspot ayarına göre açar ya da kapatır. */
+        fun applyHotspot(ctx: Context) {
+            if (server == null) return
+            ctx.startService(Intent(ctx, ProxyService::class.java).setAction(ACTION_HOTSPOT))
+        }
     }
 
     private lateinit var cm: ConnectivityManager
@@ -54,6 +71,8 @@ class ProxyService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
     private var forceCellular = true
+    private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var hotspotServer: SocksServer? = null
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -91,6 +110,7 @@ class ProxyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { shutdown(); stopSelf(); return START_NOT_STICKY }
+            ACTION_HOTSPOT -> { if (server != null) applyHotspotPref() }
             else -> startServer(intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: Prefs.port(this))
         }
         return START_STICKY
@@ -104,12 +124,14 @@ class ProxyService : Service() {
             startForeground(NOTIF_ID, placeholder)
         }
         server?.let { if (it.isRunning && it.port == port) return }
+        stopHotspot()
         server?.stop()
+        traffic = Traffic()
 
         forceCellular = Prefs.forceCellular(this)
         if (forceCellular) requestCellular()
 
-        val s = SocksServer(InetAddress.getLoopbackAddress(), port, netProvider) { Log.i(TAG, it) }
+        val s = SocksServer(InetAddress.getLoopbackAddress(), port, netProvider, traffic) { Log.i(TAG, it) }
         try {
             s.start()
             server = s
@@ -128,6 +150,107 @@ class ProxyService : Service() {
         }
         handler.removeCallbacks(ticker)
         handler.post(ticker)
+        applyHotspotPref()
+    }
+
+    // --- Wi-Fi hotspot ---
+    // Uygulamaya özel yerel hotspot (LocalOnlyHotspot) internet paylaşmaz; bilgisayar
+    // bu ağa bağlanıp telefondaki Köprü sunucusunu kullanır, trafik USB'deki gibi
+    // telefonun kendi trafiği olarak çıkar.
+
+    private fun applyHotspotPref() {
+        if (Prefs.hotspot(this)) startHotspot() else stopHotspot()
+    }
+
+    private fun startHotspot() {
+        if (reservation != null) return
+        hotspotError = null
+        val wm = applicationContext.getSystemService(WifiManager::class.java)
+        try {
+            wm.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
+                override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
+                    if (server == null || !Prefs.hotspot(this@ProxyService)) { r.close(); return }
+                    reservation = r
+                    val (ssid, pass) = credentials(r)
+                    hotspot = HotspotInfo(ssid, pass, null)
+                    bindHotspotServer(0)
+                }
+                override fun onStopped() {
+                    stopHotspot()
+                    hotspotError = "Hotspot sistem tarafından kapatıldı"
+                }
+                override fun onFailed(reason: Int) {
+                    reservation = null
+                    hotspotError = when (reason) {
+                        ERROR_INCOMPATIBLE_MODE -> "Hotspot açılamadı: telefonun kendi hotspot'u açık olabilir"
+                        ERROR_TETHERING_DISALLOWED -> "Hotspot bu cihazda engellenmiş"
+                        ERROR_NO_CHANNEL -> "Hotspot açılamadı: uygun Wi-Fi kanalı yok"
+                        else -> "Hotspot açılamadı (kod $reason)"
+                    }
+                }
+            }, handler)
+        } catch (e: SecurityException) {
+            hotspotError = "Hotspot için izin gerekli" +
+                (if (Build.VERSION.SDK_INT < 33) " (konum servisi açık olmalı)" else "")
+        } catch (e: Exception) {
+            hotspotError = "Hotspot açılamadı: ${e.message}"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun credentials(r: WifiManager.LocalOnlyHotspotReservation): Pair<String, String?> =
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = r.softApConfiguration
+            Pair(c.ssid ?: "?", c.passphrase)
+        } else {
+            val c = r.wifiConfiguration
+            Pair(c?.SSID?.trim('"') ?: "?", c?.preSharedKey?.trim('"'))
+        }
+
+    /** Hotspot arayüzü adres alınca Köprü sunucusunu o adreste de açar. */
+    private fun bindHotspotServer(attempt: Int) {
+        if (reservation == null) return
+        val addr = findHotspotAddress()
+        if (addr == null) {
+            if (attempt < 20) handler.postDelayed({ bindHotspotServer(attempt + 1) }, 500)
+            else hotspotError = "Hotspot arayüzü bulunamadı"
+            return
+        }
+        val port = server?.port ?: return
+        val s = SocksServer(addr, port, netProvider, traffic) { Log.i(TAG, it) }
+        try {
+            s.start()
+        } catch (e: Exception) {
+            hotspotError = "Hotspot'ta port $port açılamadı: ${e.message}"
+            return
+        }
+        hotspotServer = s
+        hotspot = hotspot?.copy(address = addr.hostAddress)
+    }
+
+    /**
+     * Hotspot arayüzünün IPv4 adresi: Wi-Fi/AP arayüzlerinden, telefonun kendi
+     * bağlı olduğu ağlara (Wi-Fi istemcisi, mobil veri) ait olmayanı.
+     */
+    private fun findHotspotAddress(): InetAddress? {
+        val own = HashSet<InetAddress>()
+        @Suppress("DEPRECATION")
+        for (n in cm.allNetworks) cm.getLinkProperties(n)?.linkAddresses?.forEach { own += it.address }
+        val prefixes = listOf("wlan", "swlan", "ap", "softap", "wifi")
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { ni -> ni.isUp && !ni.isLoopback && prefixes.any { ni.name.startsWith(it) } }
+                .flatMap { it.inetAddresses.toList() }
+                .firstOrNull { it is Inet4Address && it.isSiteLocalAddress && it !in own }
+        } catch (_: Exception) { null }
+    }
+
+    private fun stopHotspot() {
+        hotspotServer?.stop()
+        hotspotServer = null
+        reservation?.close()
+        reservation = null
+        hotspot = null
     }
 
     private fun requestCellular() {
@@ -145,6 +268,7 @@ class ProxyService : Service() {
 
     private fun shutdown() {
         handler.removeCallbacks(ticker)
+        stopHotspot()
         server?.stop()
         server = null
         try { cm.unregisterNetworkCallback(netCallback) } catch (_: Exception) {}
@@ -179,8 +303,9 @@ class ProxyService : Service() {
         )
         val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
                 else @Suppress("DEPRECATION") Notification.Builder(this)
+        val title = hotspot?.let { "Köprü çalışıyor · Wi-Fi: ${it.ssid}" } ?: "Köprü çalışıyor"
         return b.setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle("Köprü çalışıyor")
+            .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(open)
@@ -195,7 +320,7 @@ class ProxyService : Service() {
             else -> "mobil veri bekleniyor"
         }
         return buildBaseNotification(
-            "↑ ${Fmt.bytes(s.bytesUp.get())}  ↓ ${Fmt.bytes(s.bytesDown.get())} · ${s.activeConnections.get()} bağlantı · $net"
+            "↑ ${Fmt.bytes(s.traffic.bytesUp.get())}  ↓ ${Fmt.bytes(s.traffic.bytesDown.get())} · ${s.traffic.activeConnections.get()} bağlantı · $net"
         )
     }
 
@@ -203,6 +328,8 @@ class ProxyService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, n)
     }
 }
+
+data class HotspotInfo(val ssid: String, val password: String?, val address: String?)
 
 object Fmt {
     fun bytes(b: Long): String {
@@ -220,4 +347,6 @@ object Prefs {
     fun setPort(c: Context, p: Int) = sp(c).edit().putInt("port", p).apply()
     fun forceCellular(c: Context) = sp(c).getBoolean("forceCellular", true)
     fun setForceCellular(c: Context, v: Boolean) = sp(c).edit().putBoolean("forceCellular", v).apply()
+    fun hotspot(c: Context) = sp(c).getBoolean("hotspot", false)
+    fun setHotspot(c: Context, v: Boolean) = sp(c).edit().putBoolean("hotspot", v).apply()
 }

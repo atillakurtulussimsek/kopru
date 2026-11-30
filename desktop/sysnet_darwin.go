@@ -108,9 +108,10 @@ func scutilRun(script string) string {
 	return string(out)
 }
 
-// otherNetwork, Köprü dışında internete çıkabilen bir ağ servisi (Wi-Fi,
-// Ethernet, iPhone hotspot…) varsa arayüz adını döndürür.
-func otherNetwork() string {
+// otherNetworks, Köprü dışında ağ geçidi olan ağ servislerini (Wi-Fi,
+// Ethernet, iPhone hotspot…) döndürür.
+func otherNetworks() []netLink {
+	var links []netLink
 	keys := scutilRun("list State:/Network/Service/[^/]+/IPv4\n")
 	for _, line := range strings.Split(keys, "\n") {
 		i := strings.Index(line, "State:/Network/Service/")
@@ -135,8 +136,8 @@ func otherNetwork() string {
 			}
 		}
 		if router != "" && iface != "" && !strings.HasPrefix(iface, "utun") {
-			return iface
+			links = append(links, netLink{Iface: iface, Router: router})
 		}
 	}
-	return ""
+	return links
 }

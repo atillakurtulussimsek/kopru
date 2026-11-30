@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strings"
@@ -157,24 +159,23 @@ func run(o *options) {
 	dialer := &KopruDialer{Addr: fmt.Sprintf("127.0.0.1:%d", o.port)}
 	var adb *ADB
 	if !o.noADB {
-		p, err := findADB(o.adbPath)
-		if err != nil {
-			if o.daemon {
-				writeStatus("hata", "", err.Error())
-			}
-			fatal("%v", err)
+		// adb yoksa yalnız Wi-Fi hotspot üzerinden bağlanılabilir.
+		if p, err := findADB(o.adbPath); err != nil {
+			o.say("%v (USB kullanılamaz, yalnız Wi-Fi hotspot)", err)
+		} else {
+			adb = &ADB{Path: p, Serial: o.serial}
 		}
-		adb = &ADB{Path: p, Serial: o.serial}
 	}
 
 	firstRound := true
 	for ctx.Err() == nil {
 		writeStatus("bekleniyor", "", "")
-		if !waitForServer(ctx, o, adb, dialer, firstRound) {
+		phone, ok := waitForServer(ctx, o, adb, dialer, firstRound)
+		if !ok {
 			break
 		}
 		firstRound = false
-		if err := session(ctx, o, adb, dialer); err != nil {
+		if err := session(ctx, o, adb, dialer, phone); err != nil {
 			o.say("Hata: %v", err)
 			writeStatus("hata", "", err.Error())
 			if !o.daemon {
@@ -192,8 +193,11 @@ func run(o *options) {
 	}
 }
 
-// waitForServer, telefon bağlanıp Köprü sunucusu PING'e yanıt verene kadar bekler.
-func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, first bool) bool {
+// waitForServer, telefondaki Köprü sunucusu USB'den ya da telefonun Wi-Fi
+// hotspot'undan PING'e yanıt verene kadar bekler ve d.Addr'ı ona ayarlar.
+// Bağlantı hotspot üzerindense telefonun IP adresini döndürür (USB'de "").
+func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, first bool) (string, bool) {
+	local := fmt.Sprintf("127.0.0.1:%d", o.port)
 	lastMsg := ""
 	tell := func(msg string) {
 		if msg != lastMsg {
@@ -203,24 +207,23 @@ func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, fi
 	}
 	startedApp := false
 	for ctx.Err() == nil {
-		if adb != nil && os.Geteuid() == 0 && invokingUser() == "" {
+		usbReady, msg := false, ""
+		switch {
+		case adb != nil && os.Geteuid() == 0 && invokingUser() == "":
 			// Açılışta henüz kimse giriş yapmadı: adb'yi root olarak başlatırsak
 			// telefon farklı bir anahtar görür ve yeniden yetki ister. Girişi bekle.
-			tell("Kullanıcı girişi bekleniyor…")
-			sleepCtx(ctx, 5*time.Second)
-			continue
-		}
-		if adb != nil {
+			msg = "Kullanıcı girişi bekleniyor…"
+		case adb != nil:
 			serial, state, err := adb.DeviceState()
 			switch {
 			case err != nil:
-				tell(err.Error())
+				msg = err.Error()
 			case state == "":
-				tell("Telefon bekleniyor (USB kablosu takılı ve USB hata ayıklama açık olmalı)…")
+				msg = "Telefon bekleniyor (USB kablosu ya da telefonun Köprü Wi-Fi hotspot'u)…"
 			case state == "unauthorized":
-				tell("Telefon ekranındaki \"USB hata ayıklamaya izin ver\" sorusunu onaylayın.")
+				msg = "Telefon ekranındaki \"USB hata ayıklamaya izin ver\" sorusunu onaylayın."
 			case state != "device":
-				tell("Telefon durumu: " + state)
+				msg = "Telefon durumu: " + state
 			default:
 				if o.serial == "" {
 					adb.Serial = serial
@@ -233,32 +236,73 @@ func waitForServer(ctx context.Context, o *options, adb *ADB, d *KopruDialer, fi
 					adb.StartApp(o.port)
 					startedApp = true
 				}
-				if d.Ping(2*time.Second) == nil {
-					if iface := blockingNetwork(o); iface != "" {
-						tell(fmt.Sprintf("Telefon hazır ama bilgisayar %s üzerinden bağlı; Köprü devreye girmiyor.", iface))
-						writeStatus("beklemede ("+iface+" bağlı)", "", "")
-						break
-					}
-					return true
-				}
+				d.Addr = local
+				usbReady = d.Ping(2*time.Second) == nil
 				if o.daemon {
-					tell("Telefon bağlı; paylaşım için telefondaki Köprü uygulamasında \"Başlat\"a basın.")
+					msg = "Telefon bağlı; paylaşım için telefondaki Köprü uygulamasında \"Başlat\"a basın."
 				} else {
-					tell("Telefondaki Köprü sunucusu bekleniyor (uygulamada \"Başlat\"a basın)…")
+					msg = "Telefondaki Köprü sunucusu bekleniyor (uygulamada \"Başlat\"a basın)…"
 				}
 			}
-		} else if d.Ping(2*time.Second) == nil && blockingNetwork(o) == "" {
-			return true
-		} else {
-			tell(fmt.Sprintf("127.0.0.1:%d üzerinde sunucu bekleniyor…", o.port))
+		case o.noADB:
+			d.Addr = local
+			usbReady = d.Ping(2*time.Second) == nil
+			msg = fmt.Sprintf("127.0.0.1:%d üzerinde sunucu bekleniyor…", o.port)
+		default:
+			msg = "Telefon bekleniyor (telefonun Köprü Wi-Fi hotspot'una bağlanın)…"
 		}
+
+		phone := ""
+		if !usbReady {
+			phone = findHotspotPhone(o.port)
+		}
+		if usbReady || phone != "" {
+			if iface := blockingNetwork(o, phone); iface != "" {
+				msg = fmt.Sprintf("Telefon hazır ama bilgisayar %s üzerinden bağlı; Köprü devreye girmiyor.", iface)
+				writeStatus("beklemede ("+iface+" bağlı)", "", "")
+			} else {
+				if phone != "" {
+					d.Addr = net.JoinHostPort(phone, fmt.Sprint(o.port))
+				}
+				return phone, true
+			}
+		}
+		tell(msg)
 		sleepCtx(ctx, 2*time.Second)
+	}
+	return "", false
+}
+
+// findHotspotPhone, bilgisayar telefonun Köprü hotspot'una bağlıysa telefonun
+// adresini döndürür: hotspot'ta telefon ağ geçididir ve Köprü PING'ine yanıt verir.
+func findHotspotPhone(port int) string {
+	for _, l := range otherNetworks() {
+		ip, err := netip.ParseAddr(l.Router)
+		if err != nil || !ip.Is4() || !ip.IsPrivate() {
+			continue
+		}
+		d := &KopruDialer{Addr: net.JoinHostPort(l.Router, fmt.Sprint(port))}
+		if d.Ping(time.Second) == nil {
+			return l.Router
+		}
+	}
+	return ""
+}
+
+// hotspotLinked, bilgisayarın hâlâ telefonun hotspot'una bağlı olup olmadığını
+// söyler. Wi-Fi koparsa telefona giden bağlantılar tünelin kendisine dönmesin
+// diye oturum hemen kapatılmalı.
+func hotspotLinked(phone string) bool {
+	for _, l := range otherNetworks() {
+		if l.Router == phone {
+			return true
+		}
 	}
 	return false
 }
 
 // session, tüneli kurar ve sunucu kaybolana ya da çıkış istenene kadar çalışır.
-func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
+func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer, phone string) error {
 	dev, err := tun.Open(tunName, uint32(o.mtu))
 	if err != nil {
 		return fmt.Errorf("TUN arayüzü açılamadı: %w", err)
@@ -284,12 +328,16 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 	}
 	statistic.DefaultManager.ResetStatistic()
 	since := time.Now()
-	if o.daemon {
-		o.say("Bağlandı: internet telefon üzerinden (%s)", st.Iface)
-	} else {
-		o.say("✓ İnternet telefon üzerinden yönlendiriliyor (%s). Çıkmak için Ctrl+C.", st.Iface)
+	via := "USB"
+	if phone != "" {
+		via = "Wi-Fi hotspot (" + phone + ")"
 	}
-	writeStatusFull(statusInfo{State: "bağlı", Iface: st.Iface, Since: since})
+	if o.daemon {
+		o.say("Bağlandı: internet telefon üzerinden (%s, %s)", st.Iface, via)
+	} else {
+		o.say("✓ İnternet telefon üzerinden yönlendiriliyor (%s, %s). Çıkmak için Ctrl+C.", st.Iface, via)
+	}
+	writeStatusFull(statusInfo{State: "bağlı", Iface: st.Iface, Via: via, Since: since})
 
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -302,8 +350,12 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 		case <-tick.C:
 		}
 		n++
+		if phone != "" && !hotspotLinked(phone) {
+			o.say("Telefonun Wi-Fi hotspot'u ile bağlantı kesildi; ağ ayarları geri alındı, yeniden bekleniyor.")
+			return nil
+		}
 		if n%5 == 0 {
-			if iface := blockingNetwork(o); iface != "" {
+			if iface := blockingNetwork(o, phone); iface != "" {
 				o.say("Bilgisayar %s ağına bağlandı; Köprü devreden çıktı.", iface)
 				return nil
 			}
@@ -315,7 +367,7 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 					fmt.Print("\r\033[K⚠ Telefon yanıt vermiyor…")
 				}
 			}
-			if adb != nil {
+			if adb != nil && phone == "" {
 				if _, state, _ := adb.DeviceState(); state == "device" {
 					adb.Forward(o.port)
 				}
@@ -338,7 +390,7 @@ func session(ctx context.Context, o *options, adb *ADB, d *KopruDialer) error {
 		}
 		snap := statistic.DefaultManager.Snapshot()
 		writeStatusFull(statusInfo{
-			State: "bağlı", Iface: st.Iface, Since: since,
+			State: "bağlı", Iface: st.Iface, Via: via, Since: since,
 			Up: snap.UploadTotal, Down: snap.DownloadTotal, Conns: len(snap.Connections),
 		})
 		if !o.daemon {
@@ -356,6 +408,7 @@ const statusFile = "/var/run/kopru.status"
 type statusInfo struct {
 	State   string    `json:"state"`
 	Iface   string    `json:"iface,omitempty"`
+	Via     string    `json:"via,omitempty"`
 	Error   string    `json:"error,omitempty"`
 	Since   time.Time `json:"since,omitempty"`
 	Up      int64     `json:"up"`
@@ -396,6 +449,9 @@ func printStatus() {
 	fmt.Printf("Durum:  %s\n", s.State)
 	if s.State == "bağlı" {
 		fmt.Printf("Arayüz: %s, %s süredir\n", s.Iface, time.Since(s.Since).Round(time.Second))
+		if s.Via != "" {
+			fmt.Printf("Yol:    %s\n", s.Via)
+		}
 		fmt.Printf("Trafik: ↑ %s  ↓ %s  (%d bağlantı)\n", human(s.Up), human(s.Down), s.Conns)
 	}
 	if s.Error != "" {
@@ -407,12 +463,19 @@ func printStatus() {
 }
 
 // blockingNetwork, servis modunda Köprü'nün devreye girmesini engelleyen
-// başka bir bağlantı (Wi-Fi vb.) varsa adını döndürür.
-func blockingNetwork(o *options) string {
+// başka bir bağlantı (Wi-Fi vb.) varsa adını döndürür. Telefonun kendi
+// hotspot'u (ağ geçidi phone olan bağlantı) engel sayılmaz.
+func blockingNetwork(o *options, phone string) string {
 	if !o.daemon || o.always {
 		return ""
 	}
-	return otherNetwork()
+	for _, l := range otherNetworks() {
+		if phone != "" && l.Router == phone {
+			continue
+		}
+		return l.Iface
+	}
+	return ""
 }
 
 // --- yardımcılar ---

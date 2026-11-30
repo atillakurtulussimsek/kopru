@@ -80,23 +80,35 @@ func cleanupStale() bool {
 	return true
 }
 
-// otherNetwork, Köprü dışında varsayılan rotası olan bir bağlantı (Wi-Fi,
-// Ethernet…) varsa arayüz adını döndürür.
-func otherNetwork() string {
+// otherNetworks, Köprü dışında varsayılan rotası olan bağlantıları (Wi-Fi,
+// Ethernet…) döndürür.
+func otherNetworks() []netLink {
 	out, err := exec.Command("ip", "-4", "route", "show", "default").Output()
 	if err != nil {
-		return ""
+		return nil
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
+	return parseDefaultRoutes(string(out))
+}
+
+func parseDefaultRoutes(out string) []netLink {
+	var links []netLink
+	for _, line := range strings.Split(out, "\n") {
 		if strings.Contains(line, "linkdown") {
 			continue
 		}
+		var l netLink
+		f := strings.Fields(line)
 		for i := 0; i+1 < len(f); i++ {
-			if f[i] == "dev" && f[i+1] != tunName {
-				return f[i+1]
+			switch f[i] {
+			case "dev":
+				l.Iface = f[i+1]
+			case "via":
+				l.Router = f[i+1]
 			}
 		}
+		if l.Iface != "" && l.Iface != tunName {
+			links = append(links, l)
+		}
 	}
-	return ""
+	return links
 }

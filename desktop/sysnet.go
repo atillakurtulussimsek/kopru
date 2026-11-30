@@ -26,6 +26,12 @@ type netState struct {
 	DNS   []string `json:"dns"`
 }
 
+// netLink, Köprü dışındaki bir bağlantı ve varsayılan ağ geçidi.
+type netLink struct {
+	Iface  string
+	Router string
+}
+
 func sh(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	var out bytes.Buffer
